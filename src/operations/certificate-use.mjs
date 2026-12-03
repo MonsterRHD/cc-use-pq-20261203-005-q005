@@ -12,12 +12,30 @@ function kindInPath(reply, certificate) {
   return position > 0 ? 'intermediate' : null;
 }
 
+function clientKinds(receipt, certificate) {
+  const body = receipt.body;
+  const blocks = [];
+  if (body.side === 'terminal' && body.client) blocks.push(body.client);
+  if (body.side === 'server' && body.serverAuth?.client) blocks.push(body.serverAuth.client);
+  const roles = [];
+  for (const block of blocks) {
+    if (block.anchor === certificate) roles.push('client_anchor');
+    const position = block.chain.findIndex(({ id }) => id === certificate);
+    if (position === 0) roles.push('client_leaf');
+    else if (position > 0) roles.push('client_intermediate');
+  }
+  return [...new Set(roles)];
+}
+
 function inspectGroup(journal, policy, former, scope, certificate, reference, known) {
   const readiness = evaluate(journal, policy, scope, reference, known, { previousPolicy: former });
   const observed = selectedEvidence(journal, scope, policy.id, reference, known);
   const referenced = observed.flatMap(({ receipt }) => {
-    const role = kindInPath(receipt.body.reply, certificate);
-    return role ? [{ role, id: receipt.body.id }] : [];
+    const roles = [];
+    const serverRole = kindInPath(receipt.body.reply, certificate);
+    if (serverRole) roles.push(serverRole);
+    roles.push(...clientKinds(receipt, certificate));
+    return roles.map((role) => ({ role, id: receipt.body.id }));
   });
   let status = 'unresolved';
   if (referenced.length) {
@@ -26,8 +44,8 @@ function inspectGroup(journal, policy, former, scope, certificate, reference, kn
     status = 'other_path';
   }
   return {
-    scope, status, readiness: readiness.kind, role: referenced.map(({ role }) => role),
-    evidence: referenced.map(({ id }) => id).sort(),
+    scope, status, readiness: readiness.kind, role: [...new Set(referenced.map(({ role }) => role))],
+    evidence: [...new Set(referenced.map(({ id }) => id))].sort(),
     ...(status === 'in_use' ? { usableUntil: readiness.usableUntil } : {}),
   };
 }

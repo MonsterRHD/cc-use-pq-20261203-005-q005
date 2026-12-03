@@ -24,9 +24,61 @@ function parseObserver(raw, label) {
   return raw;
 }
 
+export const authModes = ['server', 'mutual'];
+
+function parseApproval(raw, label) {
+  record(raw, label, ['id', 'notBefore', 'notAfter']);
+  identifier(raw.id, label + '.id');
+  const notBefore = utc(raw.notBefore, label + '.notBefore');
+  const notAfter = utc(raw.notAfter, label + '.notAfter');
+  requireThat(notAfter > notBefore, 'invalid_validity', `${label} 的批准许可区间无效`);
+  return { id: raw.id, notBefore, notAfter };
+}
+
+function parseClientPolicy(raw, label) {
+  record(raw, label, ['roots', 'signatures', 'maxChain'], ['approval']);
+  list(raw.roots, label + '.roots', digestValue, { min: 1 });
+  list(raw.signatures, label + '.signatures',
+    (value, field) => select(value, signatures, field), { min: 1 });
+  number(raw.maxChain, label + '.maxChain', 1, 6);
+  let approval = null;
+  if (Object.hasOwn(raw, 'approval')) approval = parseApproval(raw.approval, label + '.approval');
+  return {
+    roots: [...raw.roots],
+    signatures: [...raw.signatures],
+    maxChain: raw.maxChain,
+    approval,
+  };
+}
+
+function normalizeRequirement(raw, label) {
+  const modeInput = Object.hasOwn(raw, 'auth') ? raw.auth : raw.authentication;
+  let auth = 'server';
+  if (modeInput !== undefined) {
+    auth = modeInput === 'mtls' ? 'mutual' : select(modeInput, authModes, `${label}.auth`);
+  }
+  const clientBlock = raw.client ?? raw.clientAuth ?? raw.mutual ?? null;
+  if (clientBlock !== null) {
+    // Declaring the client-certificate block is itself the mutual-auth registration.
+    if (auth === 'server' && modeInput !== undefined) {
+      requireThat(false, 'invalid_choice', `${label}.auth 为 server 时不能登记客户端证书策略`);
+    }
+    auth = 'mutual';
+  }
+  let client = null;
+  if (auth === 'mutual') {
+    requireThat(clientBlock, 'missing_client_policy',
+      `${label} 双向认证终端组必须登记 client 客户端证书策略`);
+    client = parseClientPolicy(clientBlock, `${label}.client`);
+  }
+  const entrance = Object.hasOwn(raw, 'entrance') ? identifier(raw.entrance, `${label}.entrance`) : null;
+  return { auth, client, entrance };
+}
+
 function parseProfile(raw, label) {
   record(raw, label, ['id', 'roots', 'versions', 'signatures', 'ciphers', 'maxChain',
-    'maxEvidenceMinutes', 'maxClockUncertaintySeconds', 'minimumRemainingMinutes']);
+    'maxEvidenceMinutes', 'maxClockUncertaintySeconds', 'minimumRemainingMinutes'],
+  ['auth', 'authentication', 'entrance', 'client', 'clientAuth', 'mutual']);
   identifier(raw.id, label + '.id');
   list(raw.roots, label + '.roots', digestValue);
   list(raw.versions, label + '.versions', (value) => select(value, versions, label + '.versions'));
@@ -36,20 +88,37 @@ function parseProfile(raw, label) {
   number(raw.maxEvidenceMinutes, label + '.maxEvidenceMinutes', 1, 10_080);
   number(raw.maxClockUncertaintySeconds, label + '.maxClockUncertaintySeconds', 1, 3_600);
   number(raw.minimumRemainingMinutes, label + '.minimumRemainingMinutes', 0, 10_080);
-  return raw;
+  return { ...raw, ...normalizeRequirement(raw, label) };
+}
+
+// A service may list a group as a plain id (server-only profile template) or as
+// a binding object that registers the entrance requirement for that service×group.
+function parseServiceProfileEntry(raw, label) {
+  if (typeof raw === 'string') return { id: identifier(raw, label), requirement: null };
+  record(raw, label, ['id'], ['auth', 'authentication', 'entrance', 'client', 'clientAuth', 'mutual']);
+  const id = identifier(raw.id, label + '.id');
+  return { id, requirement: normalizeRequirement(raw, label) };
 }
 
 function parseSite(raw, label) {
   record(raw, label, ['id', 'services']);
   identifier(raw.id, label + '.id');
-  list(raw.services, label + '.services', (service, child) => {
+  const services = list(raw.services, label + '.services', (service, child) => {
     record(service, child, ['id', 'hostname', 'profiles']);
     identifier(service.id, child + '.id');
     dnsName(service.hostname, child + '.hostname');
-    list(service.profiles, child + '.profiles', identifier, { max: 12 });
-    return service;
+    const entries = list(service.profiles, child + '.profiles', parseServiceProfileEntry,
+      { max: 12, key: (entry) => entry.id });
+    const bindings = {};
+    for (const entry of entries) {
+      const requirement = entry.requirement;
+      if (requirement && (requirement.auth === 'mutual' || requirement.entrance)) {
+        bindings[entry.id] = requirement;
+      }
+    }
+    return { ...service, profiles: entries.map((entry) => entry.id), bindings };
   }, { key: (service) => service.id, max: 40 });
-  return raw;
+  return { ...raw, services };
 }
 
 function indexById(items) {
@@ -89,7 +158,15 @@ export function binding(policy, scope) {
   const site = policy.sites.get(scope.site);
   const service = site?.services.find((item) => item.id === scope.service);
   if (!service?.profiles.includes(scope.profile)) return null;
-  return { site, service, profile: policy.profiles.get(scope.profile) };
+  const profile = policy.profiles.get(scope.profile);
+  const override = service.bindings?.[scope.profile] ?? null;
+  const auth = override?.auth ?? profile.auth ?? 'server';
+  const client = override?.client ?? profile.client ?? null;
+  const entrance = override?.entrance ?? profile.entrance
+    ?? (auth === 'mutual' ? 'internal' : 'consultation');
+  return {
+    site, service, profile, auth, client, entrance,
+  };
 }
 
 export function inventory(policy, filters = {}) {

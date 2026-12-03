@@ -25,10 +25,13 @@ function parseCertificate(raw, label) {
   const notAfter = utc(raw.notAfter, label + '.notAfter');
   requireThat(notAfter > notBefore, 'invalid_validity', label + ' 的证书区间无效');
   select(raw.signature, signatures, label + '.signature');
-  select(raw.usage, ['server', 'ca'], label + '.usage');
+  select(raw.usage, ['server', 'ca', 'client'], label + '.usage');
   list(raw.names, label + '.names', (value, field) => dnsName(value, field, { wildcard: true }), { min: 0 });
-  requireThat(raw.usage === 'server' ? raw.names.length > 0 : raw.names.length === 0,
-    'invalid_usage', label + ' 的名称与证书用途矛盾');
+  if (raw.usage === 'server') {
+    requireThat(raw.names.length > 0, 'invalid_usage', label + ' 的服务器证书必须声明名称');
+  } else if (raw.usage === 'ca') {
+    requireThat(raw.names.length === 0, 'invalid_usage', label + ' 的 CA 证书不能声明名称');
+  }
   return raw;
 }
 
@@ -38,6 +41,40 @@ function parseClock(raw) {
   const high = number(raw.offsetHighSeconds, 'clock.offsetHighSeconds', -86_400, 86_400);
   requireThat(low <= high, 'invalid_clock_range', '终端时钟区间上下界颠倒');
   number(raw.driftPpm, 'clock.driftPpm', 0, 20_000);
+  return raw;
+}
+
+function parseHandshake(raw, label) {
+  record(raw, label, ['id', 'terminal']);
+  digestValue(raw.id, label + '.id');
+  identifier(raw.terminal, label + '.terminal');
+  return raw;
+}
+
+function parseClientBlock(raw, label) {
+  record(raw, label, ['chain', 'anchor'], ['pathVerified', 'presented']);
+  digestValue(raw.anchor, label + '.anchor');
+  if (Object.hasOwn(raw, 'pathVerified')) flag(raw.pathVerified, label + '.pathVerified');
+  if (Object.hasOwn(raw, 'presented')) flag(raw.presented, label + '.presented');
+  list(raw.chain, label + '.chain', parseCertificate, { max: 8, key: (part) => part.id });
+  requireThat(raw.chain[0].usage === 'client', 'invalid_usage', label + ' 的叶证书用途必须是 client');
+  raw.chain.forEach((part, index) => {
+    if (index > 0) requireThat(part.usage === 'ca', 'invalid_usage', `${label} 第 ${index + 1} 张必须是 CA 证书`);
+  });
+  return raw;
+}
+
+function parseServerAuth(raw) {
+  record(raw, 'serverAuth', ['result'], ['reason', 'pathVerified', 'client']);
+  select(raw.result, ['accepted', 'rejected'], 'serverAuth.result');
+  if (Object.hasOwn(raw, 'reason')) {
+    requireThat(typeof raw.reason === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(raw.reason),
+      'invalid_choice', 'serverAuth.reason 必须是小写原因代码');
+  }
+  if (Object.hasOwn(raw, 'pathVerified')) flag(raw.pathVerified, 'serverAuth.pathVerified');
+  if (Object.hasOwn(raw, 'client') && raw.client !== null) {
+    parseClientBlock(raw.client, 'serverAuth.client');
+  }
   return raw;
 }
 
@@ -61,7 +98,8 @@ function parseReply(raw) {
 export function decodeEnvelope(raw) {
   record(raw, 'envelope', ['body', 'signature']);
   const { body } = raw;
-  record(body, 'body', ['id', 'observer', 'scope', 'capturedAt', 'sni', 'clock', 'reply']);
+  record(body, 'body', ['id', 'observer', 'scope', 'capturedAt', 'sni', 'clock', 'reply'],
+    ['side', 'handshake', 'client', 'serverAuth']);
   identifier(body.id, 'body.id');
   identifier(body.observer, 'body.observer');
   parseScope(body.scope, 'body.scope');
@@ -69,6 +107,17 @@ export function decodeEnvelope(raw) {
   dnsName(body.sni, 'body.sni');
   parseClock(body.clock);
   parseReply(body.reply);
+  const side = Object.hasOwn(body, 'side') ? select(body.side, ['terminal', 'server'], 'body.side') : 'terminal';
+  if (Object.hasOwn(body, 'handshake')) parseHandshake(body.handshake, 'body.handshake');
+  if (side === 'terminal') {
+    if (Object.hasOwn(body, 'client') && body.client !== null) parseClientBlock(body.client, 'body.client');
+    requireThat(!Object.hasOwn(body, 'serverAuth'), 'unexpected_field', '终端侧来件不能携带 serverAuth');
+  } else {
+    requireThat(Object.hasOwn(body, 'serverAuth'), 'missing_field', '服务侧来件必须包含 serverAuth 核验结论');
+    parseServerAuth(body.serverAuth);
+    requireThat(!Object.hasOwn(body, 'client'), 'unexpected_field',
+      '服务侧客户端证书放在 serverAuth.client 中');
+  }
   const signature = base64url(raw.signature, 'signature', 64);
   return { raw, body, capturedAt, signature, digest: fingerprint(raw) };
 }

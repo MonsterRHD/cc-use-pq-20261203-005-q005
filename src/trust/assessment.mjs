@@ -66,8 +66,10 @@ export function usable(kind) {
 }
 
 export function priority(kind) {
-  if (['blocked', 'expired', 'not_yet_valid', 'conflict'].includes(kind)) return 0;
-  if (['missing', 'no_response', 'evidence_stale', 'clock_uncertain', 'policy_changed'].includes(kind)) return 1;
+  if (['blocked', 'expired', 'not_yet_valid', 'conflict',
+    'mutual_rejected', 'mutual_pair_mismatch'].includes(kind)) return 0;
+  if (['missing', 'no_response', 'evidence_stale', 'clock_uncertain', 'policy_changed',
+    'mutual_server_pending', 'mutual_terminal_pending'].includes(kind)) return 1;
   if (kind === 'maintenance_due') return 2;
   return 3;
 }

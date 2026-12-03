@@ -4,7 +4,8 @@ import { scopeKey } from '../trust/policy.mjs';
 import { activePolicy } from './policy-review.mjs';
 import { evaluate } from './readiness.mjs';
 
-const actionable = ['blocked', 'expired', 'not_yet_valid', 'conflict', 'clock_uncertain'];
+const actionable = ['blocked', 'expired', 'not_yet_valid', 'conflict', 'clock_uncertain',
+  'mutual_rejected', 'mutual_pair_mismatch', 'mutual_server_pending', 'mutual_terminal_pending'];
 
 export function openFinding(journal, request, at) {
   record(request, 'finding', ['id', 'operator', 'scope', 'owner']);

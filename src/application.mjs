@@ -1,4 +1,4 @@
-import { identifier, number, record, requireThat, utc } from './contracts/value.mjs';
+import { digestValue, identifier, number, record, requireThat, utc } from './contracts/value.mjs';
 import { Journal } from './store/journal.mjs';
 import { parseScope } from './observations/receipt.mjs';
 import { registerObservation, showObservation } from './observations/inbox.mjs';
@@ -9,6 +9,8 @@ import { bookMaintenance, closeMaintenance, inspectMaintenance, maintenanceStatu
 import { activePolicy, initializePolicy, previousPolicy, proposePolicy, resolvePolicy, showProposal } from './operations/policy-review.mjs';
 import { evaluate, fleet } from './operations/readiness.mjs';
 import { timeline } from './operations/timeline.mjs';
+import { handshakeStatus } from './operations/mutual.mjs';
+import { reissueSettlement } from './trust/mutual.mjs';
 
 export const commands = {
   initialize: '登记初始政策',
@@ -17,6 +19,7 @@ export const commands = {
   readiness: '查询终端组的现行或历史证据',
   fleet: '查看站点各组的结果及最早维护期限',
   'certificate-use': '核对一个证书摘要在各终端组的出现场景',
+  handshake: '查询一次握手两侧的核验到件与配对情况',
   timeline: '还原当时已知信息产生的状态区间',
   'policy-propose': '预览新政策对各终端组的影响',
   'policy-resolve': '审核一份政策提案',
@@ -108,12 +111,27 @@ export class TerminalTrust {
         return result;
       }
       case 'readiness': {
-        record(raw, 'readiness', ['scope'], ['reference', 'knownAt']);
+        record(raw, 'readiness', ['scope'], ['reference', 'knownAt', 'expectedClientLeaf']);
         const scope = parseScope(raw.scope);
+        if (Object.hasOwn(raw, 'expectedClientLeaf')) {
+          digestValue(raw.expectedClientLeaf, 'readiness.expectedClientLeaf');
+        }
         const { reference, known } = viewTime(raw, at);
         const policy = activePolicy(journal, reference, known);
         const former = previousPolicy(journal, policy, known);
-        return evaluate(journal, policy, scope, reference, known, { previousPolicy: former });
+        const result = evaluate(journal, policy, scope, reference, known, { previousPolicy: former });
+        if (Object.hasOwn(raw, 'expectedClientLeaf')) {
+          result.reissue = reissueSettlement(result, raw.expectedClientLeaf);
+        }
+        return result;
+      }
+      case 'handshake': {
+        record(raw, 'handshake', ['scope'], ['handshakeId', 'terminal', 'reference', 'knownAt']);
+        const scope = parseScope(raw.scope);
+        if (Object.hasOwn(raw, 'handshakeId')) digestValue(raw.handshakeId, 'handshake.handshakeId');
+        if (Object.hasOwn(raw, 'terminal')) identifier(raw.terminal, 'handshake.terminal');
+        const { reference, known } = viewTime(raw, at);
+        return handshakeStatus(journal, raw, reference, known);
       }
       case 'fleet': {
         record(raw, 'fleet', [], ['reference', 'knownAt', 'site', 'service', 'profile']);

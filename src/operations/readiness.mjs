@@ -1,13 +1,17 @@
 import { iso, requireThat } from '../contracts/value.mjs';
 import { selectedEvidence } from '../observations/inbox.mjs';
 import { classify, comparable, priority, usable } from '../trust/assessment.mjs';
+import { evaluateMutual } from '../trust/mutual.mjs';
 import { binding, inventory, scopeKey } from '../trust/policy.mjs';
 
 export function evaluate(journal, policy, scope, instant, known = instant, { previousPolicy = null } = {}) {
   const target = binding(policy, scope);
   requireThat(target, 'unknown_scope', '此时政策未登记该站点、服务与终端组');
   const records = selectedEvidence(journal, scope, policy.id, instant, known);
-  const base = { scope, policy: policy.id, at: iso(instant), knownAt: iso(known) };
+  const base = {
+    scope, policy: policy.id, at: iso(instant), knownAt: iso(known),
+    auth: target.auth, entrance: target.entrance,
+  };
   if (!records.length) {
     const past = previousPolicy && binding(previousPolicy, scope)
       ? selectedEvidence(journal, scope, previousPolicy.id, instant, known) : [];
@@ -18,6 +22,11 @@ export function evaluate(journal, policy, scope, instant, known = instant, { pre
       evidenceIds: [],
     };
   }
+  return evaluateRecords(target, records, base, instant);
+}
+
+export function evaluateRecords(target, records, base, instant) {
+  if (target.auth === 'mutual') return evaluateMutual(target, records, base, instant);
   return evaluateEvidence(target, records, base, instant);
 }
 

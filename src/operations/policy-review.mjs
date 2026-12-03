@@ -2,7 +2,7 @@ import { ContractError, fingerprint, identifier, iso, record, requireThat, utc }
 import { authenticate } from '../observations/receipt.mjs';
 import { selectedEvidence } from '../observations/inbox.mjs';
 import { comparison, compilePolicy, inventory, scopeKey } from '../trust/policy.mjs';
-import { evaluate, evaluateEvidence } from './readiness.mjs';
+import { evaluate, evaluateRecords } from './readiness.mjs';
 import { canActivateAt } from '../store/work-ledger.mjs';
 
 const policySubject = 'register';
@@ -59,7 +59,7 @@ function assessCandidate(journal, old, candidate, scope, at) {
   }
   const effectiveAt = iso(candidate.effectiveAt);
   if (refused.length) return { current, estimate: { kind: 'evidence_needs_replacement', refused, effectiveAt } };
-  const estimate = evaluateEvidence(target, accepted, { at: effectiveAt }, candidate.effectiveAt);
+  const estimate = evaluateRecords(target, accepted, { at: effectiveAt }, candidate.effectiveAt);
   return { current, estimate };
 }
 

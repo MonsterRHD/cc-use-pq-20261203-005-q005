@@ -15,9 +15,12 @@ function parseWindow(raw) {
   requireThat(start < end && end - start <= 8 * 60 * 60_000, 'invalid_maintenance_window',
     '维护窗口必须为正且不能超过八小时');
   list(raw.targets, 'maintenance.targets', (item, label) => {
-    record(item, label, ['scope', 'expectedLeaf']);
+    record(item, label, ['scope', 'expectedLeaf'], ['expectedClientLeaf']);
     parseScope(item.scope, label + '.scope');
     digestValue(item.expectedLeaf, label + '.expectedLeaf');
+    if (Object.hasOwn(item, 'expectedClientLeaf')) {
+      digestValue(item.expectedClientLeaf, label + '.expectedClientLeaf');
+    }
     return item;
   }, { max: 40, key: ({ scope }) => scopeKey(scope) });
   return { start, end };
@@ -29,8 +32,9 @@ export function inspectMaintenance(journal, request, at) {
   const active = activePolicy(journal, at, at);
   const atEnd = activePolicy(journal, end - 1, at);
   const reserved = openReservations(journal, at);
-  const targets = request.targets.map(({ scope, expectedLeaf }) => {
-    requireThat(binding(active, scope), 'unknown_scope', '维护目标不在现行政策中');
+  const targets = request.targets.map(({ scope, expectedLeaf, expectedClientLeaf = null }) => {
+    const bound = binding(active, scope);
+    requireThat(bound, 'unknown_scope', '维护目标不在现行政策中');
     const readiness = evaluate(journal, active, scope, at);
     const conflicts = reserved.filter(({ body }) =>
       body.start < end && body.end > start && body.request.targets.some((target) =>
@@ -42,9 +46,17 @@ export function inspectMaintenance(journal, request, at) {
     if (!usable(readiness.kind)) reasons.push('unsafe_baseline');
     if (readiness.usableUntil && utc(readiness.usableUntil) < end) reasons.push('evidence_expires_during_window');
     if (readiness.leaf === expectedLeaf) reasons.push('replacement_already_observed');
+    if (expectedClientLeaf) {
+      if (readiness.auth !== 'mutual') reasons.push('client_requirement_not_registered');
+      else if (readiness.mutual?.clientLeaf === expectedClientLeaf && readiness.mutual?.evidenceComplete) {
+        reasons.push('client_replacement_already_observed');
+      }
+    }
     if (conflicts.length) reasons.push('overlapping_maintenance');
     return {
-      scope, expectedLeaf, currentLeaf: readiness.leaf ?? null,
+      scope, expectedLeaf, expectedClientLeaf,
+      currentLeaf: readiness.leaf ?? null,
+      currentClientLeaf: readiness.mutual?.clientLeaf ?? null,
       compatibility: readiness.kind, evidence: readiness.evidenceIds,
       usableUntil: readiness.usableUntil ?? null, reasons, conflicts,
     };
@@ -66,7 +78,8 @@ export function bookMaintenance(journal, request, at) {
 
 function completionTargets(journal, entry, at) {
   const policy = activePolicy(journal, at, at);
-  return entry.body.request.targets.map(({ scope, expectedLeaf }) => {
+  return entry.body.request.targets.map((target) => {
+    const { scope, expectedLeaf, expectedClientLeaf = null } = target;
     if (!binding(policy, scope)) return { scope, reasons: ['scope_removed'], evidence: [] };
     const observation = evaluate(journal, policy, scope, at);
     const reasons = [];
@@ -74,7 +87,15 @@ function completionTargets(journal, entry, at) {
     if (observation.kind !== 'safe') reasons.push('replacement_not_safe');
     if (observation.leaf !== expectedLeaf) reasons.push('unexpected_replacement');
     if (!observation.capturedAt || utc(observation.capturedAt) < entry.body.start) reasons.push('replacement_evidence_too_old');
-    return { scope, reasons, evidence: observation.evidenceIds, readiness: observation.kind };
+    if (expectedClientLeaf) {
+      if (observation.auth !== 'mutual') reasons.push('client_requirement_not_registered');
+      else {
+        const mutual = observation.mutual;
+        if (!mutual?.evidenceComplete) reasons.push('client_pair_incomplete');
+        if (mutual?.clientLeaf !== expectedClientLeaf) reasons.push('unexpected_client_replacement');
+      }
+    }
+    return { scope, expectedClientLeaf, reasons, evidence: observation.evidenceIds, readiness: observation.kind };
   });
 }
 
